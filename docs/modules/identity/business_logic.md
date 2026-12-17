@@ -1,123 +1,55 @@
-# Бізнес-логіка модуля Identity (Облікові записи та автентифікація)
+# Бізнес-логіка модуля Identity (Ідентифікація, автентифікація та сеанси)
 
-> Модуль: `Identity`. Відповідає за реєстрацію, авторизацію користувачів, забезпечення унікальності нікнеймів, криптографічне хешування паролів та роботу віджета профілю у правому верхньому куті вікна гри **Unity (C#)**. Побудований на **простому C# ООП без використання Domain-Driven Design (DDD)**.
-
----
-
-## 1. Призначення модуля
-
-Модуль `Identity` забезпечує:
-1. **Реєстрацію користувача:** введення пошти, нікнейму та пароля.
-2. **Перевірку унікальності нікнейму:** перевірка імені без урахування регістру (`Alex` та `alex` вважаються однаковими, створення дублікатів блокується).
-3. **Криптографічний захист паролів:** паролі хешуються за допомогою безпечного алгоритму (Argon2id або PBKDF2) з індивідуальною сіллю. Збереження паролів у відкритому вигляді заборонено.
-4. **Авторизацію (Вхід):** перевірка введеного пароля за хешем та вхід у систему.
-5. **Профіль гравця:** підтримка даних користувача (ID, нікнейм, пошта, ID обраного аніме-героя) для відображення у віджеті у правому верхньому куті вікна гри.
+> Модуль: `Identity` (`Assets/Scripts/Identity/`). Реалізовано на простому об'єктно-орієнтованому **C# (.NET 8 / Unity)** без DDD.
 
 ---
 
-## 2. Моделі даних (C#)
+## 1. Логіка ідентифікації користувачів (п. 15)
 
-```csharp
-public class PlayerProfile
-{
-    public string Id { get; set; } = Guid.NewGuid().ToString();
-    public string Email { get; set; } = string.Empty;
-    public string Nickname { get; set; } = string.Empty;
-    public string PasswordHash { get; set; } = string.Empty;
-    public string PasswordSalt { get; set; } = string.Empty;
-    public string ActiveCharacterId { get; set; } = "default_hero_01";
-    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
-}
-```
+| Ідентифікатор | Формат та правила | Сценарії використання |
+|---|---|---|
+| `Id` (внутрішній ключ) | Незмінний `GUID` (`string`) | Посилання у `MatchSession`, `LeaderboardEntry`, `AuthSession`, індексація у сховищі `accounts.json`. |
+| `Email` (обліковий логін) | Валідний email, нормалізується через `Trim().ToLowerInvariant()`, унікальний | Реєстрація, альтернативний вхід (`Login`), відновлення доступу. |
+| `Nickname` (публічний ID) | `^[a-zA-Z0-9_-]{3,20}$`, унікальний без урахування регістру (`OrdinalIgnoreCase`) | Реєстрація, вхід (`Login`), відображення у `UserProfileWidget`, мережевому лобі 1v1 та таблиці лідерів. |
 
 ---
 
-## 3. Сервіс автентифікації (`AuthService.cs`)
+## 2. Методи автентифікації та сценарії застосування (п. 16)
 
-Звичайний C# клас із простими методами валідації та збереження:
+| Метод | Обов'язковість | Параметри | Сценарій використання |
+|---|---|---|---|
+| **Пароль** (Knowledge-based) | **Обов'язковий** (базовий фактор) | Мін. 8 символів; **PBKDF2-HMAC-SHA256** (120 000 ітерацій, 16-байтна CSPRNG сіль, `FixedTimeEquals`) | Реєстрація, кожен вхід у систему (`AuthService.Login`), підтвердження критичних дій. |
+| **TOTP 2FA** (RFC 6238) | **Опційний** (рекомендований другий фактор) | 160-бітний секрет у Base32, `HMAC-SHA1`, 6 цифр, крок 30 с, допуск ±1 вікно | Вхід користувача з активованим `IsMfaEnabled = true`; активація/вимкнення 2FA; зміна пароля при увімкненій MFA. |
+| **Резервні коди відновлення** | **Опційний** (резервний для TOTP) | 8 одноразових кодів (`XXXX-XXXX`), зберігаються як солоні SHA-256 хеші | Аварійний вхід за відсутності доступу до автентифікатора (використаний код видаляється). |
 
-```csharp
-public class AuthService
-{
-    private readonly ISaveStorage _storage;
-
-    public AuthService(ISaveStorage storage)
-    {
-        _storage = storage;
-    }
-
-    // Реєстрація нового користувача
-    public bool Register(string email, string nickname, string password, out string errorMessage)
-    {
-        errorMessage = string.Empty;
-
-        // 1. Валідація нікнейму
-        if (string.IsNullOrWhiteSpace(nickname) || nickname.Length < 3 || nickname.Length > 20)
-        {
-            errorMessage = "Нікнейм має містити від 3 до 20 символів.";
-            return false;
-        }
-
-        // 2. Перевірка унікальності без урахування регістру
-        if (_storage.ExistsNickname(nickname.ToLowerInvariant()))
-        {
-            errorMessage = "Цей нікнейм уже зайнятий.";
-            return false;
-        }
-
-        // 3. Валідація пароля
-        if (string.IsNullOrEmpty(password) || password.Length < 8)
-        {
-            errorMessage = "Пароль має містити щонайменше 8 символів.";
-            return false;
-        }
-
-        // 4. Генерація солі та хешування пароля (Argon2id / PBKDF2)
-        string salt = PasswordHasher.GenerateSalt();
-        string hash = PasswordHasher.HashPassword(password, salt);
-
-        // 5. Створення профілю
-        var profile = new PlayerProfile
-        {
-            Email = email.Trim(),
-            Nickname = nickname.Trim(),
-            PasswordHash = hash,
-            PasswordSalt = salt
-        };
-
-        _storage.SaveProfile(profile);
-        return true;
-    }
-
-    // Вхід у гру
-    public PlayerProfile? Login(string login, string password, out string errorMessage)
-    {
-        errorMessage = string.Empty;
-
-        var profile = _storage.FindByLogin(login.Trim().ToLowerInvariant());
-        if (profile == null)
-        {
-            errorMessage = "Користувача не знайдено.";
-            return null;
-        }
-
-        if (!PasswordHasher.VerifyPassword(password, profile.PasswordHash, profile.PasswordSalt))
-        {
-            errorMessage = "Невірний пароль.";
-            return null;
-        }
-
-        return profile;
-    }
-}
-```
+**Додатковий захист від перебору:** після 5 невдалих спроб входу (невірний пароль або MFA-код) обліковий запис тимчасово блокується (`LockoutUntilUtc`) на 1 хвилину.
 
 ---
 
-## 4. Віджет профілю у правому верхньому куті
+## 3. Зберігання даних, порядок входу, сеанси та вихід (п. 17)
 
-- При успішному вході `PlayerProfile` передається у компонент інтерфейсу `UserProfileWidget.cs` (Unity `MonoBehaviour`).
-- У правому верхньому куті відображаються:
-  - Нікнейм поточного гравця.
-  - Аватарка обраного аніме-героя (завантажується за `ActiveCharacterId`).
-  - Кнопка відкриття каталогу персонажів для зміни героя.
+### 3.1. Зберігання автентифікаційних даних
+- Профілі `PlayerProfile` зберігаються у локальному JSON-файлі (`JsonFileSaveStorage`) у каталозі `Application.persistentDataPath` із атомарним записом через тимчасовий файл (`*.tmp`) та обов'язковим контрольним підписом **HMAC-SHA256** (`SaveIntegrity`).
+- У сховищі зберігаються лише `PasswordHash`, `PasswordSalt`, `PasswordIterations`, `TotpSecret` (за активованої 2FA) та `BackupCodeHashes`. Відкриті паролі та відкриті резервні коди ніколи не записуються на диск.
+
+### 3.2. Порядок перевірки користувача під час входу (`AuthService.Login`)
+1. Перевірка непорожніх значень логіна та пароля (`ValidationError`).
+2. Нормалізація логіна (`Trim().ToLowerInvariant()`) і пошук профілю за `Email` або `Nickname`.
+3. Перевірка активного блокування (`LockoutUntilUtc > UtcNow` → `AccountLocked`).
+4. Перевірка пароля через `PasswordHasher.VerifyPassword` у константному часі. При помилці — інкремент `FailedLoginAttempts` (при досягненні 5 — блокування).
+5. Якщо `IsMfaEnabled == true`:
+   - За відсутності коду повертається `AuthStatus.RequiresMfa` без створення сесії.
+   - Перевірка 6-значного TOTP-коду (`TotpService.VerifyCode`) або одноразового резервного коду (після успіху код спалюється). При помилці — інкремент лічильника невдач.
+6. Скидання `FailedLoginAttempts = 0` та видача активної сесії `AuthSession`.
+
+### 3.3. Зберігання стану сеансу та завершення роботи
+- **Стан автентифікованого користувача:** об'єкт `AuthSession` у пам'яті (`AuthService.CurrentSession`), що містить `SessionId` (256-бітний CSPRNG токен), `UserId`, `Nickname`, `Email`, `IssuedAtUtc`, `ExpiresAtUtc` (TTL 24 год) та прапорець `IsRevoked`.
+- **Завершення сеансу (`AuthService.Logout()`):** викликає `CurrentSession.Invalidate()` (`IsRevoked = true`) і встановлює `CurrentSession = null`, після чого `IsAuthenticated` стає `false` і віджет профілю очищується.
+
+---
+
+## 4. Програмна реалізація
+
+- `Assets/Scripts/Security/`: `CryptoRandom.cs`, `PasswordHasher.cs`, `TotpService.cs`, `SaveIntegrity.cs`.
+- `Assets/Scripts/Identity/`: `PlayerProfile.cs`, `AuthSession.cs`, `AuthModels.cs`, `ISaveStorage.cs`, `JsonFileSaveStorage.cs`, `AuthService.cs`.
+- `Tests/Editor/IdentitySecurityTests.cs`: набір автоматичних тестів для реєстрації, входу, TOTP 2FA, резервних кодів, lockout, TTL сесії, `Logout()` та HMAC-SHA256 цілісності.

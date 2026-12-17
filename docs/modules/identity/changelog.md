@@ -1,5 +1,10 @@
 # Журнал змін (Changelog) — Identity Module
 
+## [2026-12-17] [LAB4-AUTH] Проєктування та реалізація ідентифікації, MFA та сесій
+- Зафіксовано логіку ідентифікації (`Id`, `Email`, case-insensitive `Nickname`) та методи автентифікації (обов'язковий пароль PBKDF2-HMAC-SHA256 + опційна 2FA за TOTP RFC 6238 з одноразовими резервними кодами).
+- Додано обмеження перебору (Lockout після 5 невдалих спроб), керування сеансами (`AuthSession` із CSPRNG-токеном і TTL) та коректний вихід (`Logout()`).
+- Реалізовано класи у `Assets/Scripts/Security/` та `Assets/Scripts/Identity/` разом із набором тестів у `Tests/Editor/IdentitySecurityTests.cs`.
+
 ## [2026-10-12] [OOP-001] Спрощення архітектури та перехід на C# ООП для Unity
 - Повністю вилучено Domain-Driven Design (DDD): прибрано Aggregate Root `UserAccount`, доменні політики `UniqueNicknameDPolicy`, `PasswordComplexityDPolicy` та доменні події.
 - Запроваджено простий C# клас `PlayerProfile` та сервіс `AuthService`.

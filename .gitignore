@@ -1,7 +1,8 @@
-# Unity generated
+# Unity / .NET generated
 [Ll]ibrary/
 [Tt]emp/
 [Oo]bj/
+[Bb]in/
 [Bb]uild/
 [Bb]uilds/
 [Ll]ogs/
@@ -38,6 +39,11 @@ yarn-error.log
 firebase-debug.log
 firestore-debug.log
 ui-debug.log
+
+# Python
+.venv/
+__pycache__/
+*.pyc
 
 # OS generated files
 Thumbs.db
